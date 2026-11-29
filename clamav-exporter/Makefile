@@ -4,10 +4,10 @@ BINARY_NAME=clamav-exporter
 DOCKER_IMAGE=opengovmail-clamav-exporter
 
 build:
-	go build -o $(BINARY_NAME) main.go
+	go build -o $(BINARY_NAME) .
 
 run:
-	go run main.go
+	go run .
 
 test:
 	go test ./...
