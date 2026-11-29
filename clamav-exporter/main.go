@@ -1,9 +1,8 @@
 // Command clamav-exporter exposes ClamAV statistics and database information
 // to Prometheus.
 //
-// It is a Go port of clamav-exporter/exporter.py from the OpenGovMail/config
-// repository (see issue OpenGovMail/OpenGovMail#291). Behavioural parity
-// targets:
+// It replaced the original Python exporter (see issue
+// OpenGovMail/OpenGovMail#291) and keeps its metrics and endpoints:
 //
 //   - Unix socket probing with TCP fallback (clamav:3310)
 //   - `z<COMMAND>\0` wire protocol with 5s timeout
@@ -13,7 +12,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -291,6 +292,11 @@ func readLogFile(paths []string) []string {
 	for _, p := range paths {
 		data, err := os.ReadFile(filepath.Clean(p))
 		if err != nil {
+			// A file that exists but cannot be read (e.g. permissions when running
+			// as non-root) would otherwise silently report zeros.
+			if !errors.Is(err, fs.ErrNotExist) {
+				log.Printf("Warning: cannot read log file %s: %s", p, sanitizeForLog(err.Error()))
+			}
 			continue
 		}
 		return strings.Split(string(data), "\n")
@@ -392,7 +398,10 @@ func formatPrometheus(s Stats) string {
 }
 
 func metricsHandler(e *Exporter) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !allowGet(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		if _, err := fmt.Fprint(w, formatPrometheus(e.collect())); err != nil {
 			log.Printf("Error writing metrics response: %s", sanitizeForLog(err.Error()))
@@ -400,7 +409,20 @@ func metricsHandler(e *Exporter) http.HandlerFunc {
 	}
 }
 
-func healthHandler(w http.ResponseWriter, _ *http.Request) {
+// allowGet rejects anything other than GET/HEAD with 405.
+func allowGet(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	w.Header().Set("Allow", "GET, HEAD")
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
+
+func healthHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowGet(w, r) {
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain")
 	_, _ = fmt.Fprint(w, "OK")
 }
@@ -408,16 +430,19 @@ func healthHandler(w http.ResponseWriter, _ *http.Request) {
 func main() {
 	cfg := loadConfig()
 	exporter := &Exporter{cfg: cfg}
+
+	// Probe for the socket only after the delay, so a clamd that is still
+	// starting does not leave the exporter stuck on the TCP fallback.
+	if cfg.StartupDelay > 0 {
+		log.Print("Waiting for ClamAV to be ready...")
+		time.Sleep(cfg.StartupDelay)
+	}
 	exporter.findSocket()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", metricsHandler(exporter))
 	mux.HandleFunc("/health", healthHandler)
 
-	if cfg.StartupDelay > 0 {
-		log.Print("Waiting for ClamAV to be ready...")
-		time.Sleep(cfg.StartupDelay)
-	}
 	addr := "0.0.0.0:" + cfg.ExporterPort
 	log.Printf("Starting ClamAV exporter on port %s", cfg.ExporterPort)
 	if err := http.ListenAndServe(addr, mux); err != nil {

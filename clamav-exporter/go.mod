@@ -1,3 +1,3 @@
-module github.com/lsflk/opengovmail-clamav-exporter
+module github.com/OpenGovMail/config/clamav-exporter
 
-go 1.21
+go 1.26

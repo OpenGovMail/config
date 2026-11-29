@@ -1,27 +1,16 @@
 # Build stage
-FROM golang:1.21-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /app
 
-# Install build dependencies
-RUN apk add --no-cache git
+# Stdlib only: no dependencies to download
+COPY go.mod main.go ./
 
-# Copy go mod files
-COPY go.mod ./
-
-# Download dependencies
-RUN go mod download
-
-# Copy source code
-COPY main.go ./
-
-# Build the binary
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o clamav-exporter .
+# Static binary
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o clamav-exporter .
 
 # Runtime stage
-FROM alpine:latest
-
-RUN apk --no-cache add ca-certificates
+FROM alpine:3.24
 
 # Create a non-root user and group
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
